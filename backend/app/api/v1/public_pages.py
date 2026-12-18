@@ -342,21 +342,27 @@ async def public_epk_page(request: Request, db: AsyncSession = Depends(get_db)):
     else:
         events_html = '<p class="muted">No hay fechas anunciadas por ahora.</p>'
 
-    # Contacto: WhatsApp si existe; si no, mailto
+    # Contacto: WhatsApp si existe; si no mailto; si no hay ninguno, solo el formulario
     whatsapp_digits = re.sub(r"\D", "", settings.BOOKING_WHATSAPP or "")
+    booking_email = (settings.BOOKING_EMAIL or "").strip()
     if whatsapp_digits:
-        contact_href = f"https://wa.me/{whatsapp_digits}"
-        contact_label = "Escríbenos por WhatsApp"
+        contact_btn = (
+            f'<a class="btn" href="https://wa.me/{whatsapp_digits}" target="_blank" '
+            f'rel="noopener">Escríbenos por WhatsApp</a>'
+        )
+    elif booking_email:
+        contact_btn = (
+            f'<a class="btn" href="mailto:{esc(booking_email)}">{esc("Escríbenos")}</a>'
+        )
     else:
-        contact_href = f"mailto:{settings.BOOKING_EMAIL or ''}"
-        contact_label = "Escríbenos"
+        contact_btn = ""
 
     body = f"""<span class="tag">Dossier · EPK</span>
 <h1>Olla Gitana</h1>
 <p>Olla Gitana es una banda de flamenco, rumba y fusión mediterránea. Llevamos a cualquier escenario un directo cálido y bailable: clásicos del flamenco, rumbas de siempre y temas propios, con voz, guitarras, percusión y muchas ganas de fiesta.</p>
 <div class="actions">
-  <a class="btn" href="{esc(contact_href)}" target="_blank" rel="noopener">{esc(contact_label)}</a>
-  <a class="btn btn-ghost" href="{esc(prefix)}/public/contratar">Contratar un bolo</a>
+  {contact_btn}
+  <a class="btn{' btn-ghost' if contact_btn else ''}" href="{esc(prefix)}/public/contratar">Contratar un bolo</a>
 </div>
 
 <h2>La banda</h2>
