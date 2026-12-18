@@ -31,5 +31,72 @@
             "type": "image/png",
             "purpose": "maskable"
         }
+    ],
+    "shortcuts": [
+        {
+            "name": "Repertorio",
+            "short_name": "Repertorio",
+            "description": "Temas, valoraciones y propuestas de la banda",
+            "url": "./?tab=0",
+            "icons": [
+                {
+                    "src": "icons/Icon-192.png",
+                    "sizes": "192x192",
+                    "type": "image/png"
+                }
+            ]
+        },
+        {
+            "name": "Eventos",
+            "short_name": "Eventos",
+            "description": "Bolos, setlists y modo concierto",
+            "url": "./?tab=1",
+            "icons": [
+                {
+                    "src": "icons/Icon-192.png",
+                    "sizes": "192x192",
+                    "type": "image/png"
+                }
+            ]
+        },
+        {
+            "name": "Mezclador",
+            "short_name": "Mezclador",
+            "description": "Mezclador multipista de stems para ensayar",
+            "url": "./?tab=2",
+            "icons": [
+                {
+                    "src": "icons/Icon-192.png",
+                    "sizes": "192x192",
+                    "type": "image/png"
+                }
+            ]
+        },
+        {
+            "name": "Letras",
+            "short_name": "Letras",
+            "description": "Letras en directo y karaoke sincronizado",
+            "url": "./?tab=3",
+            "icons": [
+                {
+                    "src": "icons/Icon-192.png",
+                    "sizes": "192x192",
+                    "type": "image/png"
+                }
+            ]
+        },
+        {
+            "name": "Acordes",
+            "short_name": "Acordes",
+            "description": "Detector de acordes, tonalidad y tablaturas",
+            "url": "./?tab=4",
+            "icons": [
+                {
+                    "src": "icons/Icon-192.png",
+                    "sizes": "192x192",
+                    "type": "image/png"
+                }
+            ]
+        }
     ]
 }

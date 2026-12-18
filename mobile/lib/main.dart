@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'core/network/api_client.dart';
@@ -51,6 +52,13 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> {
   @override
   void initState() {
     super.initState();
+    if (kIsWeb) {
+      final rawTab = Uri.base.queryParameters['tab'];
+      final parsed = rawTab != null ? int.tryParse(rawTab) : null;
+      if (parsed != null) {
+        _currentIndex = parsed.clamp(0, 5);
+      }
+    }
     _checkUpdatesOnStartup();
     _checkUserIdentification();
   }

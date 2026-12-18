@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
 import 'package:url_launcher/url_launcher.dart';
 
@@ -6,7 +7,9 @@ import '../../core/network/api_client.dart';
 import '../../core/theme/stage_theme.dart';
 import '../../core/widgets/profile_app_bar_button.dart';
 import '../../core/widgets/stage_sheet.dart';
+import 'availability_screen.dart';
 import 'concert_mode_screen.dart';
+import 'requests_screen.dart';
 
 class EventsScreen extends StatefulWidget {
   const EventsScreen({super.key});
@@ -267,15 +270,333 @@ class _EventsScreenState extends State<EventsScreen> {
     }
   }
 
-  void _showEventDialog({Map<String, dynamic>? existingEvent}) async {
-    final nameCtrl = TextEditingController(text: existingEvent?["name"] ?? "");
-    final locationCtrl = TextEditingController(text: existingEvent?["location"] ?? "");
-    final notesCtrl = TextEditingController(text: existingEvent?["notes"] ?? "");
+  /// Devuelve el próximo evento más cercano (hoy o en el futuro)
+  Map<String, dynamic>? _nextUpcomingEvent() {
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    Map<String, dynamic>? best;
+    DateTime? bestDate;
+
+    for (final raw in _events) {
+      if (raw is! Map) continue;
+      final dt = _parseEventDate(raw["event_date"]?.toString());
+      if (dt == null) continue;
+      final eventDay = DateTime(dt.year, dt.month, dt.day);
+      if (eventDay.isBefore(today)) continue;
+      if (bestDate == null || dt.isBefore(bestDate)) {
+        bestDate = dt;
+        best = Map<String, dynamic>.from(raw);
+      }
+    }
+    return best;
+  }
+
+  /// Texto de cuenta atrás para el banner de próximo bolo
+  String _nextEventCountdownText(DateTime dt) {
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    final eventDay = DateTime(dt.year, dt.month, dt.day);
+    final dayDiff = eventDay.difference(today).inDays;
+    final hourDiff = dt.difference(now).inHours;
+
+    if (dayDiff == 0) {
+      if (hourDiff >= 1) return "¡Hoy! · en $hourDiff h";
+      return "¡Hoy!";
+    }
+    if (hourDiff > 0 && hourDiff < 24) {
+      return "en $hourDiff h";
+    }
+    return "en $dayDiff día${dayDiff == 1 ? '' : 's'}";
+  }
+
+  Future<void> _openIcsCalendar(Map<String, dynamic> event) async {
+    final id = event["id"]?.toString() ?? "";
+    if (id.isEmpty) return;
+    final uri = Uri.parse(_api.eventIcsUrl(id));
+    try {
+      await launchUrl(uri, mode: LaunchMode.externalApplication);
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text("No se pudo descargar el archivo .ics")),
+        );
+      }
+    }
+  }
+
+  Future<void> _shareEpk() async {
+    final epkUrl = _api.publicUrl('/public/epk');
+    final text = "🎸🔥 *OLLA GITANA - DOSSIER ARTÍSTICO (EPK)* 🔥🎸\n\n"
+        "Consulta nuestra información, repertorio y contratación aquí:\n$epkUrl";
+    final waUri = Uri.parse("https://wa.me/?text=${Uri.encodeComponent(text)}");
+    try {
+      await launchUrl(waUri, mode: LaunchMode.externalApplication);
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text("No se pudo abrir WhatsApp")),
+        );
+      }
+    }
+  }
+
+  Future<void> _showQrDialog(Map<String, dynamic> event) async {
+    final id = event["id"]?.toString() ?? "";
+    if (id.isEmpty) return;
+    final name = (event["name"] ?? "Bolo Olla Gitana").toString();
+    final publicPageUrl = _api.publicUrl('/public/gig/$id');
+    final qrImageUrl = _api.eventQrUrl(id);
+
+    if (!mounted) return;
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: StageTheme.surface,
+        title: Row(
+          children: [
+            const Icon(Icons.qr_code_2_rounded, color: StageTheme.amberGold),
+            const SizedBox(width: 8),
+            const Expanded(
+              child: Text("Página pública / QR", style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold)),
+            ),
+            IconButton(
+              icon: const Icon(Icons.close, size: 20, color: StageTheme.textSecondary),
+              onPressed: () => Navigator.pop(ctx),
+            ),
+          ],
+        ),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                name,
+                textAlign: TextAlign.center,
+                style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15, color: StageTheme.amberGold),
+              ),
+              const SizedBox(height: 12),
+              Container(
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: Colors.white,
+                  borderRadius: BorderRadius.circular(14),
+                ),
+                child: Image.network(
+                  qrImageUrl,
+                  width: 210,
+                  height: 210,
+                  fit: BoxFit.contain,
+                  errorBuilder: (_, __, ___) => const SizedBox(
+                    width: 210,
+                    height: 210,
+                    child: Center(
+                      child: Column(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          Icon(Icons.qr_code_2, size: 48, color: Colors.black54),
+                          SizedBox(height: 8),
+                          Text(
+                            "QR no disponible sin conexión",
+                            textAlign: TextAlign.center,
+                            style: TextStyle(color: Colors.black54, fontSize: 12),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 12),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                decoration: BoxDecoration(
+                  color: StageTheme.surfaceElevated,
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: StageTheme.border),
+                ),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        publicPageUrl,
+                        style: const TextStyle(fontSize: 11, color: StageTheme.textSecondary),
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                    IconButton(
+                      icon: const Icon(Icons.copy_rounded, size: 18, color: StageTheme.amberGold),
+                      tooltip: "Copiar enlace",
+                      onPressed: () async {
+                        await Clipboard.setData(ClipboardData(text: publicPageUrl));
+                        if (ctx.mounted) {
+                          ScaffoldMessenger.of(ctx).showSnackBar(
+                            const SnackBar(content: Text("Enlace copiado al portapapeles")),
+                          );
+                        }
+                      },
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 12),
+              Row(
+                children: [
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      icon: const Icon(Icons.open_in_new_rounded, size: 16),
+                      label: const Text("Abrir página", style: TextStyle(fontSize: 12)),
+                      onPressed: () async {
+                        try {
+                          await launchUrl(Uri.parse(publicPageUrl), mode: LaunchMode.externalApplication);
+                        } catch (_) {}
+                      },
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: ElevatedButton.icon(
+                      icon: const Icon(Icons.share_rounded, size: 16),
+                      label: const Text("WhatsApp", style: TextStyle(fontSize: 12)),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: StageTheme.electricGreen,
+                        foregroundColor: Colors.black,
+                      ),
+                      onPressed: () async {
+                        final msg = "🎸 *$name* — Olla Gitana\n"
+                            "Mira el setlist y pide tu canción en directo:\n$publicPageUrl";
+                        final wa = Uri.parse("https://wa.me/?text=${Uri.encodeComponent(msg)}");
+                        try {
+                          await launchUrl(wa, mode: LaunchMode.externalApplication);
+                        } catch (_) {}
+                      },
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _showBudgetDialog(Map<String, dynamic> event) async {
+    final members = await _api.getMembers();
+    if (!mounted) return;
+
+    final name = (event["name"] ?? "Bolo Olla Gitana").toString();
+    final location = (event["location"] ?? "").toString().trim();
+    final dateStr = _formatSpanishDate(event["event_date"]?.toString(), full: true);
+    final fee = (event["fee"] ?? "").toString().trim();
+    final contact = (event["contact"] ?? "").toString().trim();
+    final setlist = (event["setlist"] as List<dynamic>? ?? []);
+
+    final buf = StringBuffer();
+    buf.writeln("🎸 *PRESUPUESTO — OLLA GITANA*");
+    buf.writeln();
+    buf.writeln("• Evento: $name");
+    buf.writeln("• Fecha: $dateStr");
+    if (location.isNotEmpty) buf.writeln("• Lugar: $location");
+    buf.writeln("• Formación: ${members.length} músicos");
+    buf.writeln("• Caché / Importe: ${fee.isNotEmpty ? fee : 'A convenir'}");
+    if (contact.isNotEmpty) buf.writeln("• Contacto: $contact");
+    if (setlist.isNotEmpty) {
+      buf.writeln();
+      buf.writeln("🎶 Repertorio previsto (${setlist.length} temas):");
+      for (int i = 0; i < setlist.length; i++) {
+        final s = setlist[i];
+        buf.writeln("${i + 1}. ${s["title"] ?? ""} - ${s["artist"] ?? ""}");
+      }
+    }
+    buf.writeln();
+    buf.writeln("¡Quedamos a tu disposición para confirmar detalles!");
+    final quoteText = buf.toString();
+
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: StageTheme.surface,
+        title: Row(
+          children: [
+            const Icon(Icons.receipt_long_rounded, color: StageTheme.amberGold),
+            const SizedBox(width: 8),
+            const Expanded(
+              child: Text("Presupuesto", style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold)),
+            ),
+            IconButton(
+              icon: const Icon(Icons.close, size: 20, color: StageTheme.textSecondary),
+              onPressed: () => Navigator.pop(ctx),
+            ),
+          ],
+        ),
+        content: SingleChildScrollView(
+          child: Container(
+            width: double.maxFinite,
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              color: StageTheme.surfaceElevated,
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: StageTheme.border),
+            ),
+            child: SelectableText(
+              quoteText,
+              style: const TextStyle(fontSize: 13, color: StageTheme.textPrimary, height: 1.45),
+            ),
+          ),
+        ),
+        actions: [
+          OutlinedButton.icon(
+            icon: const Icon(Icons.copy_rounded, size: 16),
+            label: const Text("Copiar"),
+            onPressed: () async {
+              await Clipboard.setData(ClipboardData(text: quoteText));
+              if (ctx.mounted) {
+                ScaffoldMessenger.of(ctx).showSnackBar(
+                  const SnackBar(content: Text("Presupuesto copiado al portapapeles")),
+                );
+              }
+            },
+          ),
+          ElevatedButton.icon(
+            icon: const Icon(Icons.share_rounded, size: 16),
+            label: const Text("WhatsApp"),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: StageTheme.electricGreen,
+              foregroundColor: Colors.black,
+            ),
+            onPressed: () async {
+              final wa = Uri.parse("https://wa.me/?text=${Uri.encodeComponent(quoteText)}");
+              try {
+                await launchUrl(wa, mode: LaunchMode.externalApplication);
+              } catch (_) {}
+            },
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _showEventDialog({
+    Map<String, dynamic>? existingEvent,
+    Map<String, dynamic>? prefill,
+    Future<void> Function()? onCreated,
+  }) async {
+    final source = existingEvent ?? prefill;
+    final nameCtrl = TextEditingController(text: source?["name"]?.toString() ?? "");
+    final locationCtrl = TextEditingController(text: source?["location"]?.toString() ?? "");
+    final notesCtrl = TextEditingController(text: source?["notes"]?.toString() ?? "");
+    final ticketUrlCtrl = TextEditingController(text: source?["ticket_url"]?.toString() ?? "");
+    final merchUrlCtrl = TextEditingController(text: source?["merch_url"]?.toString() ?? "");
+    final tipUrlCtrl = TextEditingController(text: source?["tip_url"]?.toString() ?? "");
+    final feeCtrl = TextEditingController(text: source?["fee"]?.toString() ?? "");
+    final contactCtrl = TextEditingController(text: source?["contact"]?.toString() ?? "");
 
     DateTime selectedDateTime;
-    if (existingEvent != null && existingEvent["event_date"] != null) {
+    final rawDate = source?["event_date"]?.toString();
+    if (rawDate != null && rawDate.trim().isNotEmpty) {
       try {
-        selectedDateTime = DateTime.parse(existingEvent["event_date"]);
+        selectedDateTime = DateTime.parse(rawDate);
       } catch (_) {
         selectedDateTime = DateTime.now().add(const Duration(days: 7));
       }
@@ -398,6 +719,124 @@ class _EventsScreenState extends State<EventsScreen> {
                               fillColor: StageTheme.surfaceElevated,
                               prefixIcon: const Icon(Icons.note_alt, color: StageTheme.flameOrange),
                               border: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide.none),
+                            ),
+                          ),
+                          const SizedBox(height: 16),
+
+                          // Sección Página pública, entradas y merch
+                          Container(
+                            padding: const EdgeInsets.all(12),
+                            decoration: BoxDecoration(
+                              color: StageTheme.background,
+                              borderRadius: BorderRadius.circular(12),
+                              border: Border.all(color: StageTheme.border),
+                            ),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                const Row(
+                                  children: [
+                                    Icon(Icons.public, size: 18, color: StageTheme.amberGold),
+                                    SizedBox(width: 8),
+                                    Text(
+                                      "Página pública, entradas y merch",
+                                      style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: StageTheme.amberGold),
+                                    ),
+                                  ],
+                                ),
+                                const SizedBox(height: 10),
+                                TextField(
+                                  controller: ticketUrlCtrl,
+                                  keyboardType: TextInputType.url,
+                                  decoration: InputDecoration(
+                                    labelText: "URL de entradas",
+                                    hintText: "https://...",
+                                    isDense: true,
+                                    filled: true,
+                                    fillColor: StageTheme.surfaceElevated,
+                                    prefixIcon: const Icon(Icons.confirmation_number_outlined, size: 18, color: StageTheme.amberGold),
+                                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(10), borderSide: BorderSide.none),
+                                  ),
+                                ),
+                                const SizedBox(height: 8),
+                                TextField(
+                                  controller: merchUrlCtrl,
+                                  keyboardType: TextInputType.url,
+                                  decoration: InputDecoration(
+                                    labelText: "URL de merch",
+                                    hintText: "https://...",
+                                    isDense: true,
+                                    filled: true,
+                                    fillColor: StageTheme.surfaceElevated,
+                                    prefixIcon: const Icon(Icons.shopping_bag_outlined, size: 18, color: StageTheme.amberGold),
+                                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(10), borderSide: BorderSide.none),
+                                  ),
+                                ),
+                                const SizedBox(height: 8),
+                                TextField(
+                                  controller: tipUrlCtrl,
+                                  keyboardType: TextInputType.url,
+                                  decoration: InputDecoration(
+                                    labelText: "URL de propinas / bote",
+                                    hintText: "https://...",
+                                    isDense: true,
+                                    filled: true,
+                                    fillColor: StageTheme.surfaceElevated,
+                                    prefixIcon: const Icon(Icons.volunteer_activism_outlined, size: 18, color: StageTheme.amberGold),
+                                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(10), borderSide: BorderSide.none),
+                                  ),
+                                ),
+                                const SizedBox(height: 8),
+                                TextField(
+                                  controller: feeCtrl,
+                                  decoration: InputDecoration(
+                                    labelText: "Caché / Presupuesto",
+                                    hintText: "Ej: 800 € + equipo",
+                                    isDense: true,
+                                    filled: true,
+                                    fillColor: StageTheme.surfaceElevated,
+                                    prefixIcon: const Icon(Icons.euro_rounded, size: 18, color: StageTheme.electricGreen),
+                                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(10), borderSide: BorderSide.none),
+                                  ),
+                                ),
+                                const SizedBox(height: 8),
+                                TextField(
+                                  controller: contactCtrl,
+                                  decoration: InputDecoration(
+                                    labelText: "Contacto del promotor / sala",
+                                    hintText: "Nombre, teléfono o email",
+                                    isDense: true,
+                                    filled: true,
+                                    fillColor: StageTheme.surfaceElevated,
+                                    prefixIcon: const Icon(Icons.contact_phone_outlined, size: 18, color: StageTheme.neonBlue),
+                                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(10), borderSide: BorderSide.none),
+                                  ),
+                                ),
+                                if (existingEvent != null) ...[
+                                  const SizedBox(height: 10),
+                                  Wrap(
+                                    spacing: 8,
+                                    runSpacing: 6,
+                                    children: [
+                                      OutlinedButton.icon(
+                                        icon: const Icon(Icons.event_note_rounded, size: 16),
+                                        label: const Text("Calendario (.ics)", style: TextStyle(fontSize: 12)),
+                                        onPressed: () => _openIcsCalendar(existingEvent),
+                                      ),
+                                      OutlinedButton.icon(
+                                        icon: const Icon(Icons.qr_code_2_rounded, size: 16),
+                                        label: const Text("Página pública / QR", style: TextStyle(fontSize: 12)),
+                                        onPressed: () => _showQrDialog(existingEvent),
+                                      ),
+                                      OutlinedButton.icon(
+                                        icon: const Icon(Icons.receipt_long_rounded, size: 16),
+                                        label: const Text("Presupuesto", style: TextStyle(fontSize: 12)),
+                                        onPressed: () => _showBudgetDialog(existingEvent),
+                                      ),
+                                    ],
+                                  ),
+                                ],
+                              ],
                             ),
                           ),
                           const SizedBox(height: 20),
@@ -528,6 +967,11 @@ class _EventsScreenState extends State<EventsScreen> {
                           // Evitar doble pulsación mientras guarda
                           setModalState(() => saving = true);
 
+                          String? opt(TextEditingController c) {
+                            final t = c.text.trim();
+                            return t.isEmpty ? null : t;
+                          }
+
                           Map<String, dynamic>? result;
                           if (existingEvent != null) {
                             result = await _api.updateEvent(
@@ -537,6 +981,11 @@ class _EventsScreenState extends State<EventsScreen> {
                               location: locationCtrl.text.trim(),
                               notes: notesCtrl.text.trim(),
                               setlist: selectedSetlist,
+                              ticketUrl: opt(ticketUrlCtrl),
+                              merchUrl: opt(merchUrlCtrl),
+                              tipUrl: opt(tipUrlCtrl),
+                              fee: opt(feeCtrl),
+                              contact: opt(contactCtrl),
                             );
                           } else {
                             result = await _api.createEvent(
@@ -545,6 +994,11 @@ class _EventsScreenState extends State<EventsScreen> {
                               location: locationCtrl.text.trim(),
                               notes: notesCtrl.text.trim(),
                               setlist: selectedSetlist,
+                              ticketUrl: opt(ticketUrlCtrl),
+                              merchUrl: opt(merchUrlCtrl),
+                              tipUrl: opt(tipUrlCtrl),
+                              fee: opt(feeCtrl),
+                              contact: opt(contactCtrl),
                             );
                           }
 
@@ -560,6 +1014,10 @@ class _EventsScreenState extends State<EventsScreen> {
                               );
                             }
                             return;
+                          }
+
+                          if (existingEvent == null && onCreated != null) {
+                            await onCreated();
                           }
 
                           if (ctx.mounted) Navigator.pop(ctx);
@@ -733,22 +1191,58 @@ class _EventsScreenState extends State<EventsScreen> {
           ],
         ),
         actions: [
+          IconButton(
+            visualDensity: VisualDensity.compact,
+            icon: const Icon(Icons.inbox, color: StageTheme.amberGold, size: 22),
+            tooltip: "Solicitudes",
+            onPressed: () {
+              Navigator.of(context).push(
+                MaterialPageRoute(
+                  builder: (_) => RequestsScreen(
+                    onCreateEventFromBooking: (prefill, onSaved) async {
+                      if (mounted) {
+                        Navigator.of(context).pop();
+                        _showEventDialog(prefill: prefill, onCreated: onSaved);
+                      }
+                    },
+                  ),
+                ),
+              );
+            },
+          ),
+          IconButton(
+            visualDensity: VisualDensity.compact,
+            icon: const Icon(Icons.event_busy, color: StageTheme.flameOrange, size: 22),
+            tooltip: "Disponibilidad",
+            onPressed: () {
+              Navigator.of(context).push(
+                MaterialPageRoute(builder: (_) => const AvailabilityScreen()),
+              );
+            },
+          ),
+          IconButton(
+            visualDensity: VisualDensity.compact,
+            icon: const Icon(Icons.public, color: StageTheme.electricGreen, size: 22),
+            tooltip: "Compartir EPK",
+            onPressed: _shareEpk,
+          ),
           ProfileAppBarButton(onProfileChanged: () => setState(() {})),
           IconButton(
-            icon: const Icon(Icons.refresh_rounded, color: StageTheme.amberGold),
+            visualDensity: VisualDensity.compact,
+            icon: const Icon(Icons.refresh_rounded, color: StageTheme.amberGold, size: 22),
             tooltip: "Recargar eventos",
             onPressed: () => _loadEvents(),
           ),
-          const SizedBox(width: 4),
+          const SizedBox(width: 2),
         ],
       ),
       body: Column(
         children: [
           // Banner de cabecera moderno con degradado
           Padding(
-            padding: const EdgeInsets.fromLTRB(12, 6, 12, 8),
+            padding: const EdgeInsets.fromLTRB(12, 6, 12, 6),
             child: Container(
-              height: 100,
+              height: 92,
               decoration: BoxDecoration(
                 borderRadius: BorderRadius.circular(16),
                 border: Border.all(color: StageTheme.border),
@@ -800,6 +1294,57 @@ class _EventsScreenState extends State<EventsScreen> {
                 ),
               ),
             ),
+          ),
+
+          // Cuenta atrás del próximo bolo
+          Builder(
+            builder: (_) {
+              final next = _nextUpcomingEvent();
+              if (next == null) return const SizedBox.shrink();
+              final dt = _parseEventDate(next["event_date"]?.toString());
+              if (dt == null) return const SizedBox.shrink();
+              final countdown = _nextEventCountdownText(dt);
+              final nextName = (next["name"] ?? "Bolo").toString();
+              return Padding(
+                padding: const EdgeInsets.fromLTRB(12, 0, 12, 6),
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(14),
+                  onTap: () => _showEventDialog(existingEvent: next),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                    decoration: BoxDecoration(
+                      gradient: LinearGradient(
+                        colors: [
+                          StageTheme.flameOrange.withValues(alpha: 0.22),
+                          StageTheme.amberGold.withValues(alpha: 0.14),
+                        ],
+                      ),
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(color: StageTheme.amberGold.withValues(alpha: 0.6)),
+                    ),
+                    child: Row(
+                      children: [
+                        const Icon(Icons.timer_outlined, color: StageTheme.amberGold, size: 20),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Text(
+                            "Próximo bolo: $nextName · $countdown",
+                            style: const TextStyle(
+                              fontSize: 13,
+                              fontWeight: FontWeight.w800,
+                              color: Colors.white,
+                            ),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                        const Icon(Icons.chevron_right_rounded, color: StageTheme.amberGold, size: 20),
+                      ],
+                    ),
+                  ),
+                ),
+              );
+            },
           ),
 
           Expanded(
@@ -1138,6 +1683,56 @@ class _EventsScreenState extends State<EventsScreen> {
                                             elevation: 0,
                                           ),
                                           onPressed: () => _shareOnWhatsApp(event),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                  const SizedBox(height: 8),
+                                  // Acciones avanzadas: .ics, QR página pública, Presupuesto
+                                  Row(
+                                    children: [
+                                      Expanded(
+                                        child: OutlinedButton.icon(
+                                          icon: const Icon(Icons.event_note_rounded, size: 15),
+                                          label: const Text(".ics", style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold)),
+                                          style: OutlinedButton.styleFrom(
+                                            foregroundColor: StageTheme.textPrimary,
+                                            side: const BorderSide(color: StageTheme.borderLight),
+                                            padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 6),
+                                            minimumSize: const Size(0, 38),
+                                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                                          ),
+                                          onPressed: () => _openIcsCalendar(Map<String, dynamic>.from(event)),
+                                        ),
+                                      ),
+                                      const SizedBox(width: 6),
+                                      Expanded(
+                                        child: OutlinedButton.icon(
+                                          icon: const Icon(Icons.qr_code_2_rounded, size: 15),
+                                          label: const Text("QR / Web", style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold)),
+                                          style: OutlinedButton.styleFrom(
+                                            foregroundColor: StageTheme.amberGold,
+                                            side: const BorderSide(color: StageTheme.borderLight),
+                                            padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 6),
+                                            minimumSize: const Size(0, 38),
+                                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                                          ),
+                                          onPressed: () => _showQrDialog(Map<String, dynamic>.from(event)),
+                                        ),
+                                      ),
+                                      const SizedBox(width: 6),
+                                      Expanded(
+                                        child: OutlinedButton.icon(
+                                          icon: const Icon(Icons.receipt_long_rounded, size: 15),
+                                          label: const Text("Presupuesto", style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold)),
+                                          style: OutlinedButton.styleFrom(
+                                            foregroundColor: StageTheme.electricGreen,
+                                            side: const BorderSide(color: StageTheme.borderLight),
+                                            padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 6),
+                                            minimumSize: const Size(0, 38),
+                                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                                          ),
+                                          onPressed: () => _showBudgetDialog(Map<String, dynamic>.from(event)),
                                         ),
                                       ),
                                     ],

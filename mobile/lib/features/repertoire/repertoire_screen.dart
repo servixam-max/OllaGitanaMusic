@@ -1,13 +1,17 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:just_audio/just_audio.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../../core/network/api_client.dart';
+import '../../core/notifications/web_notifications.dart';
 import '../../core/theme/stage_theme.dart';
 import '../../core/widgets/profile_app_bar_button.dart';
 import '../../core/widgets/stage_sheet.dart';
+import '../stats/stats_screen.dart';
 
 enum _ViewMode { compact, cards, ultraCompact }
 
@@ -108,6 +112,19 @@ class _RepertoireScreenState extends State<RepertoireScreen> {
           if (eventType == "song_added" || eventType == "vote_updated" ||
               eventType == "status_changed" || eventType == "song_deleted") {
             _loadSongs(silent: true);
+            if (kIsWeb && _api.notifyBand) {
+              String? body;
+              if (eventType == "song_added") {
+                body = "Nuevo tema propuesto";
+              } else if (eventType == "vote_updated" || eventType == "status_changed") {
+                body = "Cambios en el repertorio";
+              } else if (eventType == "song_deleted") {
+                body = "Tema eliminado";
+              }
+              if (body != null) {
+                showBandWebNotification("Olla Gitana Music", body);
+              }
+            }
           }
         } catch (_) {}
       },
@@ -158,7 +175,7 @@ class _RepertoireScreenState extends State<RepertoireScreen> {
     }
   }
 
-  Future<void> _voteLike(int songId, bool liked) async {
+  Future<void> _voteRating(dynamic song, int rating, {VoidCallback? onUpdated}) async {
     if (!_api.isUserIdentified) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -170,16 +187,106 @@ class _RepertoireScreenState extends State<RepertoireScreen> {
       }
       return;
     }
-    final success = await _api.voteSongLike(songId, liked);
+
+    final songId = song["id"] as int;
+    final userName = _api.userName;
+    final success = await _api.voteSongRating(songId, userName, rating);
     if (success) {
+      // Actualizar localmente para reflejar el voto al instante en la hoja y en la lista
+      final List<dynamic> votes = List<dynamic>.from((song["votes"] as List<dynamic>?) ?? []);
+      final existingIdx = votes.indexWhere(
+        (v) => v is Map && v["user_name"]?.toString().toLowerCase() == userName.toLowerCase(),
+      );
+      final updatedVote = {
+        "user_name": userName,
+        "rating": rating,
+        "liked": rating >= 3,
+      };
+      if (existingIdx >= 0) {
+        votes[existingIdx] = updatedVote;
+      } else {
+        votes.add(updatedVote);
+      }
+      double sum = 0;
+      int count = 0;
+      for (final v in votes) {
+        if (v is Map) {
+          final r = (v["rating"] as num?)?.toDouble() ?? (v["liked"] == true ? 5.0 : 1.0);
+          sum += r;
+          count++;
+        }
+      }
+      song["votes"] = votes;
+      song["total_votes"] = count;
+      song["average_rating"] = count > 0 ? sum / count : 0.0;
+      song["yes_votes"] = votes.where((v) => v is Map && v["liked"] == true).length;
+      song["no_votes"] = votes.where((v) => v is Map && v["liked"] == false).length;
+
+      onUpdated?.call();
+      if (mounted) {
+        setState(() {});
+        ScaffoldMessenger.of(context).hideCurrentSnackBar();
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            backgroundColor: StageTheme.electricGreen,
+            content: Text(
+              "Valoración guardada: $rating ★",
+              style: const TextStyle(color: Colors.black, fontWeight: FontWeight.bold),
+            ),
+          ),
+        );
+      }
       _loadSongs(silent: true);
     } else if (mounted) {
+      ScaffoldMessenger.of(context).hideCurrentSnackBar();
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           backgroundColor: StageTheme.alertRed,
-          content: Text("No se pudo registrar tu voto. Comprueba la conexión."),
+          content: Text("No se pudo registrar tu valoración. Comprueba la conexión."),
         ),
       );
+    }
+  }
+
+  void _openRouletteSong() {
+    final pool = _filteredSongs;
+    if (pool.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text("No hay temas en la lista actual para girar la ruleta"),
+        ),
+      );
+      return;
+    }
+    final picked = pool[Random().nextInt(pool.length)];
+    final title = (picked["title"] ?? "Tema").toString();
+    ScaffoldMessenger.of(context).hideCurrentSnackBar();
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        backgroundColor: StageTheme.amberGold,
+        duration: const Duration(seconds: 2),
+        content: Text(
+          "🎲 ¡Al ataque: $title!",
+          style: const TextStyle(color: Colors.black, fontWeight: FontWeight.bold),
+        ),
+      ),
+    );
+    _showSongDetailSheet(picked);
+  }
+
+  Future<void> _shareEpkOnWhatsApp() async {
+    final epkUrl = _api.publicUrl('/public/epk');
+    final text = "🎸🔥 *OLLA GITANA - DOSSIER ARTÍSTICO (EPK)* 🔥🎸\n\n"
+        "Aquí tienes nuestro dossier con info de la banda, repertorio y contratación:\n$epkUrl";
+    final waUrl = "https://wa.me/?text=${Uri.encodeComponent(text)}";
+    try {
+      await launchUrl(Uri.parse(waUrl), mode: LaunchMode.externalApplication);
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text("No se pudo abrir WhatsApp")),
+        );
+      }
     }
   }
 
@@ -423,6 +530,7 @@ class _RepertoireScreenState extends State<RepertoireScreen> {
               ),
         actions: [
           IconButton(
+            visualDensity: VisualDensity.compact,
             icon: Icon(
               _isSearchExpanded ? Icons.close_rounded : Icons.search_rounded,
               color: _isSearchExpanded ? StageTheme.flameOrange : StageTheme.textSecondary,
@@ -439,36 +547,91 @@ class _RepertoireScreenState extends State<RepertoireScreen> {
               });
             },
           ),
-          IconButton(
-            icon: Icon(
-              _viewMode == _ViewMode.compact
-                  ? Icons.grid_view_rounded
-                  : _viewMode == _ViewMode.cards
-                      ? Icons.view_agenda_rounded
-                      : Icons.view_list_rounded,
-              color: StageTheme.amberGold,
-              size: 22,
+          if (!_isSearchExpanded) ...[
+            IconButton(
+              visualDensity: VisualDensity.compact,
+              icon: const Icon(Icons.casino, color: StageTheme.amberGold, size: 22),
+              tooltip: "Modo ruleta",
+              onPressed: _openRouletteSong,
             ),
-            tooltip: _viewMode == _ViewMode.compact
-                ? "Vista tarjetas"
-                : _viewMode == _ViewMode.cards
-                    ? "Vista ultra-compacta"
-                    : "Vista compacta",
-            onPressed: () => setState(() {
-              _viewMode = _viewMode == _ViewMode.compact
-                  ? _ViewMode.cards
-                  : _viewMode == _ViewMode.cards
-                      ? _ViewMode.ultraCompact
-                      : _ViewMode.compact;
-            }),
-          ),
-          ProfileAppBarButton(onProfileChanged: () => setState(() {})),
-          IconButton(
-            icon: const Icon(Icons.share_rounded, color: StageTheme.amberGold, size: 21),
-            tooltip: "Compartir catálogo en WhatsApp",
-            onPressed: _shareRepertoireOnWhatsApp,
-          ),
-          const SizedBox(width: 4),
+            IconButton(
+              visualDensity: VisualDensity.compact,
+              icon: const Icon(Icons.insights, color: StageTheme.electricGreen, size: 22),
+              tooltip: "Estadísticas",
+              onPressed: () {
+                Navigator.of(context).push(
+                  MaterialPageRoute(builder: (_) => const StatsScreen()),
+                );
+              },
+            ),
+            ProfileAppBarButton(onProfileChanged: () => setState(() {})),
+            PopupMenuButton<String>(
+              icon: const Icon(Icons.more_vert_rounded, color: StageTheme.amberGold, size: 22),
+              tooltip: "Más opciones",
+              onSelected: (value) {
+                if (value == "view") {
+                  setState(() {
+                    _viewMode = _viewMode == _ViewMode.compact
+                        ? _ViewMode.cards
+                        : _viewMode == _ViewMode.cards
+                            ? _ViewMode.ultraCompact
+                            : _ViewMode.compact;
+                  });
+                } else if (value == "share_catalog") {
+                  _shareRepertoireOnWhatsApp();
+                } else if (value == "share_epk") {
+                  _shareEpkOnWhatsApp();
+                }
+              },
+              itemBuilder: (ctx) => [
+                PopupMenuItem<String>(
+                  value: "view",
+                  child: Row(
+                    children: [
+                      Icon(
+                        _viewMode == _ViewMode.compact
+                            ? Icons.grid_view_rounded
+                            : _viewMode == _ViewMode.cards
+                                ? Icons.view_agenda_rounded
+                                : Icons.view_list_rounded,
+                        size: 18,
+                        color: StageTheme.amberGold,
+                      ),
+                      const SizedBox(width: 10),
+                      Text(
+                        _viewMode == _ViewMode.compact
+                            ? "Vista tarjetas"
+                            : _viewMode == _ViewMode.cards
+                                ? "Vista ultra-compacta"
+                                : "Vista compacta",
+                      ),
+                    ],
+                  ),
+                ),
+                const PopupMenuItem<String>(
+                  value: "share_catalog",
+                  child: Row(
+                    children: [
+                      Icon(Icons.share_rounded, size: 18, color: StageTheme.electricGreen),
+                      SizedBox(width: 10),
+                      Text("Compartir catálogo en WhatsApp"),
+                    ],
+                  ),
+                ),
+                const PopupMenuItem<String>(
+                  value: "share_epk",
+                  child: Row(
+                    children: [
+                      Icon(Icons.public, size: 18, color: StageTheme.flameOrange),
+                      SizedBox(width: 10),
+                      Text("Compartir dossier (EPK)"),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ],
+          const SizedBox(width: 2),
         ],
       ),
       body: Stack(
@@ -1101,173 +1264,87 @@ class _RepertoireScreenState extends State<RepertoireScreen> {
     );
   }
 
-  /// Widget compacto de votos para la vista lista (solo íconos)
+  /// Helper de valoración media y voto individual (soporta rating 1..5 y votos antiguos liked)
+  double _songAverageRating(dynamic song) {
+    final raw = (song["average_rating"] as num?)?.toDouble();
+    if (raw != null && raw > 0) return raw;
+    final votes = (song["votes"] as List<dynamic>?) ?? [];
+    if (votes.isEmpty) return 0.0;
+    double sum = 0;
+    int count = 0;
+    for (final v in votes) {
+      if (v is Map) {
+        sum += (v["rating"] as num?)?.toDouble() ?? (v["liked"] == true ? 5.0 : 1.0);
+        count++;
+      }
+    }
+    return count > 0 ? sum / count : 0.0;
+  }
+
+  int _voteRatingValue(Map<String, dynamic> vote) {
+    final r = (vote["rating"] as num?)?.round();
+    if (r != null && r >= 1 && r <= 5) return r;
+    return vote["liked"] == true ? 5 : 1;
+  }
+
+  /// Widget compacto de valoración para la vista lista
   Widget _buildVoteIndicatorCompact(dynamic song) {
     final votes = (song["votes"] as List<dynamic>?) ?? [];
-    final yesVotes = song["yes_votes"] as int? ?? votes.where((v) => v["liked"] == true).length;
-    final totalVotes = song["total_votes"] as int? ?? votes.length;
-    final myVote = votes.cast<Map<String, dynamic>?>().firstWhere(
-      (v) => v?["user_name"]?.toString().toLowerCase() == _api.userName.toLowerCase(),
-      orElse: () => null,
-    );
-    final iLiked = myVote?["liked"] as bool?;
+    final totalVotes = (song["total_votes"] as num?)?.toInt() ?? votes.length;
+    final avg = _songAverageRating(song);
 
     Color countColor = StageTheme.textMuted;
-    if (yesVotes >= 3) countColor = StageTheme.electricGreen;
-    else if (totalVotes > 0 && yesVotes >= 2) countColor = StageTheme.amberGold;
+    if (avg >= 4.0) {
+      countColor = StageTheme.electricGreen;
+    } else if (avg >= 2.5) {
+      countColor = StageTheme.amberGold;
+    } else if (totalVotes > 0) {
+      countColor = StageTheme.alertRed;
+    }
 
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
-        if (iLiked == true)
-          const Icon(Icons.thumb_up_rounded, size: 12, color: StageTheme.electricGreen)
-        else if (iLiked == false)
-          const Icon(Icons.thumb_down_rounded, size: 12, color: StageTheme.alertRed)
-        else
-          const Icon(Icons.how_to_vote_outlined, size: 12, color: StageTheme.textMuted),
-        const SizedBox(width: 3),
+        Icon(
+          totalVotes > 0 ? Icons.star_rounded : Icons.star_border_rounded,
+          size: 13,
+          color: totalVotes > 0 ? StageTheme.amberGold : StageTheme.textMuted,
+        ),
+        const SizedBox(width: 2),
         Text(
-          "$yesVotes/4",
+          totalVotes > 0 ? "${avg.toStringAsFixed(1)} ($totalVotes)" : "—",
           style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: countColor),
         ),
       ],
     );
   }
 
-  /// Sección completa de votación Sí/No con panel de votantes (para vista cards y detail sheet)
-  Widget _buildVoteSection(dynamic song) {
+  /// Sección completa de valoración 1–5 estrellas con panel de votantes (cards y detail sheet)
+  Widget _buildVoteSection(dynamic song, {VoidCallback? onUpdated}) {
     final votes = (song["votes"] as List<dynamic>?) ?? [];
-    final yesVotes = song["yes_votes"] as int? ?? votes.where((v) => v["liked"] == true).length;
-    final noVotes = song["no_votes"] as int? ?? votes.where((v) => v["liked"] == false).length;
-    final totalVoters = yesVotes + noVotes;
+    final totalVotes = (song["total_votes"] as num?)?.toInt() ?? votes.length;
+    final avgRating = _songAverageRating(song);
     final songId = song["id"] as int;
 
-    final myVote = votes.cast<Map<String, dynamic>?>().firstWhere(
-      (v) => v?["user_name"]?.toString().toLowerCase() == _api.userName.toLowerCase(),
-      orElse: () => null,
-    );
-    final iLiked = myVote?["liked"] as bool?;
-
-    Color resultColor = StageTheme.textMuted;
-    String resultLabel = "Sin votos aún";
-    if (totalVoters > 0) {
-      if (yesVotes >= 3) {
-        resultColor = StageTheme.electricGreen;
-        resultLabel = "✅ ¡Aprobada! ($yesVotes/4 votos Sí)";
-      } else if (yesVotes == 2) {
-        resultColor = StageTheme.amberGold;
-        resultLabel = "🤔 Empate ($yesVotes/4 votos Sí)";
-      } else {
-        resultColor = StageTheme.alertRed;
-        resultLabel = "❌ No convence ($yesVotes/4 votos Sí)";
+    Map<String, dynamic>? myVote;
+    for (final v in votes) {
+      if (v is Map && v["user_name"]?.toString().toLowerCase() == _api.userName.toLowerCase()) {
+        myVote = Map<String, dynamic>.from(v);
+        break;
       }
     }
+    final myRating = myVote != null ? _voteRatingValue(myVote) : 0;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        // Resultado actual
         Row(
           children: [
-            Text(
-              "Votación banda",
-              style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: StageTheme.textSecondary),
+            const Text(
+              "Valoración de la banda",
+              style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: StageTheme.textSecondary),
             ),
-            const SizedBox(width: 8),
-            Expanded(
-              child: Text(
-                resultLabel,
-                style: TextStyle(fontSize: 11, color: resultColor, fontWeight: FontWeight.w600),
-                overflow: TextOverflow.ellipsis,
-              ),
-            ),
-          ],
-        ),
-        const SizedBox(height: 8),
-        // Botones Sí / No
-        Row(
-          children: [
-            // Botón SÍ
-            Expanded(
-              child: GestureDetector(
-                onTap: () => _voteLike(songId, true),
-                child: AnimatedContainer(
-                  duration: const Duration(milliseconds: 180),
-                  padding: const EdgeInsets.symmetric(vertical: 10),
-                  decoration: BoxDecoration(
-                    gradient: iLiked == true ? const LinearGradient(colors: [Color(0xFF00C853), Color(0xFF69F0AE)], begin: Alignment.topLeft, end: Alignment.bottomRight) : null,
-                    color: iLiked == true ? null : StageTheme.surfaceElevated,
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(
-                      color: iLiked == true ? StageTheme.electricGreen : StageTheme.border,
-                      width: iLiked == true ? 1.5 : 1.0,
-                    ),
-                    boxShadow: iLiked == true ? [BoxShadow(color: StageTheme.electricGreen.withValues(alpha: 0.4), blurRadius: 8)] : null,
-                  ),
-                  child: Row(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      Icon(
-                        iLiked == true ? Icons.thumb_up_rounded : Icons.thumb_up_outlined,
-                        size: 18,
-                        color: iLiked == true ? Colors.white : StageTheme.textSecondary,
-                      ),
-                      const SizedBox(width: 6),
-                      Text(
-                        "Sí  ($yesVotes)",
-                        style: TextStyle(
-                          fontSize: 13,
-                          fontWeight: FontWeight.bold,
-                          color: iLiked == true ? Colors.white : StageTheme.textSecondary,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            ),
-            const SizedBox(width: 8),
-            // Botón NO
-            Expanded(
-              child: GestureDetector(
-                onTap: () => _voteLike(songId, false),
-                child: AnimatedContainer(
-                  duration: const Duration(milliseconds: 180),
-                  padding: const EdgeInsets.symmetric(vertical: 10),
-                  decoration: BoxDecoration(
-                    gradient: iLiked == false ? LinearGradient(colors: [StageTheme.alertRed, const Color(0xFFFF5252)], begin: Alignment.topLeft, end: Alignment.bottomRight) : null,
-                    color: iLiked == false ? null : StageTheme.surfaceElevated,
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(
-                      color: iLiked == false ? StageTheme.alertRed : StageTheme.border,
-                      width: iLiked == false ? 1.5 : 1.0,
-                    ),
-                    boxShadow: iLiked == false ? [BoxShadow(color: StageTheme.alertRed.withValues(alpha: 0.4), blurRadius: 8)] : null,
-                  ),
-                  child: Row(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      Icon(
-                        iLiked == false ? Icons.thumb_down_rounded : Icons.thumb_down_outlined,
-                        size: 18,
-                        color: iLiked == false ? Colors.white : StageTheme.textSecondary,
-                      ),
-                      const SizedBox(width: 6),
-                      Text(
-                        "No  ($noVotes)",
-                        style: TextStyle(
-                          fontSize: 13,
-                          fontWeight: FontWeight.bold,
-                          color: iLiked == false ? Colors.white : StageTheme.textSecondary,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            ),
-            const SizedBox(width: 8),
-            // Menú de estado
+            const Spacer(),
             _buildStatusMenu(song),
             const SizedBox(width: 4),
             IconButton(
@@ -1279,17 +1356,68 @@ class _RepertoireScreenState extends State<RepertoireScreen> {
             ),
           ],
         ),
-        // Panel de quién ha votado
+        const SizedBox(height: 8),
+        // 5 estrellas tocables (>=36px área táctil)
+        Container(
+          width: double.infinity,
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+          decoration: BoxDecoration(
+            color: StageTheme.surfaceElevated,
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(
+              color: myRating > 0 ? StageTheme.amberGold.withValues(alpha: 0.5) : StageTheme.border,
+            ),
+          ),
+          child: Column(
+            children: [
+              Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: List.generate(5, (i) {
+                  final star = i + 1;
+                  final filled = star <= myRating;
+                  return InkWell(
+                    borderRadius: BorderRadius.circular(20),
+                    onTap: () => _voteRating(song, star, onUpdated: onUpdated),
+                    child: SizedBox(
+                      width: 44,
+                      height: 44,
+                      child: Icon(
+                        filled ? Icons.star_rounded : Icons.star_border_rounded,
+                        size: 34,
+                        color: filled ? StageTheme.amberGold : StageTheme.textMuted,
+                      ),
+                    ),
+                  );
+                }),
+              ),
+              const SizedBox(height: 4),
+              Text(
+                "Media ${avgRating.toStringAsFixed(1)} ★ · $totalVotes voto${totalVotes == 1 ? '' : 's'}",
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.bold,
+                  color: totalVotes > 0 ? StageTheme.amberGold : StageTheme.textMuted,
+                ),
+              ),
+            ],
+          ),
+        ),
+        // Panel de quién ha votado (nombre + rating)
         if (votes.isNotEmpty) ...[
           const SizedBox(height: 8),
           Wrap(
             spacing: 6,
             runSpacing: 4,
-            children: votes.map<Widget>((v) {
-              final name = v["user_name"] as String? ?? "";
-              final liked = v["liked"] as bool?;
+            children: votes.whereType<Map>().map<Widget>((raw) {
+              final v = Map<String, dynamic>.from(raw);
+              final name = v["user_name"]?.toString() ?? "";
+              final r = _voteRatingValue(v);
               final isMe = name.toLowerCase() == _api.userName.toLowerCase();
-              final voteColor = liked == true ? StageTheme.electricGreen : liked == false ? StageTheme.alertRed : StageTheme.textMuted;
+              final voteColor = r >= 4
+                  ? StageTheme.electricGreen
+                  : r == 3
+                      ? StageTheme.amberGold
+                      : StageTheme.alertRed;
               return Container(
                 padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                 decoration: BoxDecoration(
@@ -1300,18 +1428,21 @@ class _RepertoireScreenState extends State<RepertoireScreen> {
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    Icon(
-                      liked == true ? Icons.thumb_up_rounded : liked == false ? Icons.thumb_down_rounded : Icons.circle_outlined,
-                      size: 10,
-                      color: voteColor,
-                    ),
-                    const SizedBox(width: 4),
                     Text(
                       name,
                       style: TextStyle(
                         fontSize: 10,
                         fontWeight: isMe ? FontWeight.bold : FontWeight.normal,
                         color: isMe ? voteColor : StageTheme.textSecondary,
+                      ),
+                    ),
+                    const SizedBox(width: 4),
+                    Text(
+                      "$r ★",
+                      style: TextStyle(
+                        fontSize: 10,
+                        fontWeight: FontWeight.bold,
+                        color: voteColor,
                       ),
                     ),
                   ],
@@ -1335,13 +1466,17 @@ class _RepertoireScreenState extends State<RepertoireScreen> {
         final songId = song["id"] as int;
         final statusColor = _getStatusColor(song["status"] as String? ?? "");
         final isPlayingThis = _playingPreviewSongId == songId;
-        final votes = (song["votes"] as List<dynamic>?) ?? [];
-        final yesVotes = song["yes_votes"] as int? ?? votes.where((v) => v["liked"] == true).length;
+        final totalVotes = (song["total_votes"] as num?)?.toInt() ?? ((song["votes"] as List<dynamic>?)?.length ?? 0);
+        final avgRating = _songAverageRating(song);
 
         Color voteColor = StageTheme.textMuted;
-        if (yesVotes >= 3) voteColor = StageTheme.electricGreen;
-        else if (yesVotes >= 2) voteColor = StageTheme.amberGold;
-        else if (yesVotes == 1) voteColor = StageTheme.alertRed;
+        if (avgRating >= 4.0) {
+          voteColor = StageTheme.electricGreen;
+        } else if (avgRating >= 2.5) {
+          voteColor = StageTheme.amberGold;
+        } else if (totalVotes > 0) {
+          voteColor = StageTheme.alertRed;
+        }
 
         return InkWell(
           onTap: () => _showSongDetailSheet(song),
@@ -1400,9 +1535,9 @@ class _RepertoireScreenState extends State<RepertoireScreen> {
                     ],
                   ),
                 ),
-                // Votos Sí/No mínimos
+                // Valoración media compacta
                 Text(
-                  "$yesVotes/4",
+                  totalVotes > 0 ? "${avgRating.toStringAsFixed(1)}★" : "—",
                   style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: voteColor),
                 ),
                 const SizedBox(width: 6),
@@ -1714,8 +1849,8 @@ class _RepertoireScreenState extends State<RepertoireScreen> {
                   ),
                   const SizedBox(height: 12),
 
-                  // Sección de votación Sí/No
-                  _buildVoteSection(song),
+                  // Sección de valoración 1–5 estrellas
+                  _buildVoteSection(song, onUpdated: () => setSheetState(() {})),
                   const SizedBox(height: 16),
 
                   // Notas del tema: tonalidad, arreglos, entradas, avisos

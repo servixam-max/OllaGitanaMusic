@@ -14,6 +14,7 @@ class ApiClient {
   String _baseUrl = "https://servi.tail31979d.ts.net/olla";
   String _userName = "Músico Olla Gitana";
   String _apiToken = "";
+  bool _notifyBand = false;
 
   ApiClient._internal() {
     _dio = Dio(BaseOptions(
@@ -40,7 +41,14 @@ class ApiClient {
   String get baseUrl => _baseUrl;
   String get userName => _userName;
   String get apiToken => _apiToken;
+  bool get notifyBand => _notifyBand;
   bool get isUserIdentified => _userName != "Músico Olla Gitana" && _userName.trim().isNotEmpty;
+
+  Future<void> setNotifyBand(bool enabled) async {
+    _notifyBand = enabled;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool("notify_band", enabled);
+  }
 
   Future<void> setUserName(String name) async {
     _userName = name.trim();
@@ -77,6 +85,7 @@ class ApiClient {
     }
     _userName = prefs.getString("user_name") ?? "Músico Olla Gitana";
     _apiToken = prefs.getString("api_token") ?? "";
+    _notifyBand = prefs.getBool("notify_band") ?? false;
     userNameNotifier.value = _userName;
     _dio.options.baseUrl = _baseUrl;
     _applyTokenHeader();
@@ -113,6 +122,12 @@ class ApiClient {
     final cleanPath = path.startsWith('/') ? path : '/$path';
     return "$_baseUrl$cleanPath";
   }
+
+  String publicUrl(String path) => '$baseUrl$path';
+
+  String eventIcsUrl(String id) => '$baseUrl/api/v1/events/$id/calendar.ics';
+
+  String eventQrUrl(String id) => '$baseUrl/api/v1/events/$id/qr.png';
 
   String getWebSocketUrl(String path) {
     final cleanPath = path.startsWith('/') ? path : '/$path';
@@ -731,6 +746,7 @@ class ApiClient {
     String? previewUrl,
     String? spotifyId,
     String? notes,
+    String? proposedBy,
   }) async {
     try {
       final response = await _dio.post(
@@ -742,12 +758,13 @@ class ApiClient {
           "cover_url": coverUrl,
           "preview_url": previewUrl,
           "spotify_id": spotifyId,
-          "proposed_by": _userName,
+          "proposed_by": (proposedBy != null && proposedBy.trim().isNotEmpty) ? proposedBy.trim() : _userName,
           "notes": notes,
         },
       );
       return response.data;
-    } catch (_) {
+    } catch (e) {
+      print("[ApiClient] Error proponiendo canción: $e");
       return null;
     }
   }
@@ -787,6 +804,22 @@ class ApiClient {
       );
       return true;
     } catch (_) {
+      return false;
+    }
+  }
+
+  Future<bool> voteSongRating(int songId, String userName, int rating) async {
+    try {
+      final response = await _dio.post(
+        "/api/v1/repertoire/songs/$songId/vote",
+        data: {
+          "user_name": userName,
+          "rating": rating,
+        },
+      );
+      return response.statusCode == 200;
+    } catch (e) {
+      print("[ApiClient] Error votando canción $songId: $e");
       return false;
     }
   }
@@ -831,20 +864,33 @@ class ApiClient {
     String? location,
     String? notes,
     List<Map<String, dynamic>> setlist = const [],
+    String? ticketUrl,
+    String? merchUrl,
+    String? tipUrl,
+    String? fee,
+    String? contact,
   }) async {
     try {
+      final Map<String, dynamic> payload = {
+        "name": name,
+        "event_date": eventDate,
+        "location": location,
+        "notes": notes,
+        "setlist": setlist,
+      };
+      if (ticketUrl != null) payload["ticket_url"] = ticketUrl;
+      if (merchUrl != null) payload["merch_url"] = merchUrl;
+      if (tipUrl != null) payload["tip_url"] = tipUrl;
+      if (fee != null) payload["fee"] = fee;
+      if (contact != null) payload["contact"] = contact;
+
       final response = await _dio.post(
         "/api/v1/events",
-        data: {
-          "name": name,
-          "event_date": eventDate,
-          "location": location,
-          "notes": notes,
-          "setlist": setlist,
-        },
+        data: payload,
       );
       return response.data;
-    } catch (_) {
+    } catch (e) {
+      print("[ApiClient] Error creando evento: $e");
       return null;
     }
   }
@@ -856,6 +902,11 @@ class ApiClient {
     String? location,
     String? notes,
     List<Map<String, dynamic>>? setlist,
+    String? ticketUrl,
+    String? merchUrl,
+    String? tipUrl,
+    String? fee,
+    String? contact,
   }) async {
     try {
       final Map<String, dynamic> payload = {};
@@ -864,10 +915,24 @@ class ApiClient {
       if (location != null) payload["location"] = location;
       if (notes != null) payload["notes"] = notes;
       if (setlist != null) payload["setlist"] = setlist;
+      if (ticketUrl != null) payload["ticket_url"] = ticketUrl;
+      if (merchUrl != null) payload["merch_url"] = merchUrl;
+      if (tipUrl != null) payload["tip_url"] = tipUrl;
+      if (fee != null) payload["fee"] = fee;
+      if (contact != null) payload["contact"] = contact;
 
-      final response = await _dio.put("/api/v1/events/$eventId", data: payload);
-      return response.data;
-    } catch (_) {
+      try {
+        final response = await _dio.put("/api/v1/events/$eventId", data: payload);
+        return response.data;
+      } on DioException catch (e) {
+        if (e.response?.statusCode == 405) {
+          final response = await _dio.patch("/api/v1/events/$eventId", data: payload);
+          return response.data;
+        }
+        rethrow;
+      }
+    } catch (e) {
+      print("[ApiClient] Error actualizando evento $eventId: $e");
       return null;
     }
   }
@@ -893,6 +958,8 @@ class ApiClient {
     return defaultMembers.map((n) => {"name": n, "role": "Músico", "avatar_color": "#E5A93C"}).toList();
   }
 
+  Future<List<Map<String, dynamic>>> getMembers() => getBandMembers();
+
   Future<bool> addBandMember(String name, {String? role}) async {
     try {
       final response = await _dio.post(
@@ -901,6 +968,149 @@ class ApiClient {
       );
       return response.statusCode == 200;
     } catch (_) {
+      return false;
+    }
+  }
+
+  // --- Módulo 7: Estadísticas de la Banda ---
+  Future<Map<String, dynamic>?> getBandStats() async {
+    try {
+      final response = await _dio.get("/api/v1/stats");
+      if (response.statusCode == 200 && response.data is Map) {
+        return Map<String, dynamic>.from(response.data);
+      }
+      return null;
+    } catch (e) {
+      print("[ApiClient] Error obteniendo estadísticas: $e");
+      return null;
+    }
+  }
+
+  // --- Módulo 8: Solicitudes de Contratación (Bookings) ---
+  Future<List<dynamic>> getBookings() async {
+    try {
+      final response = await _dio.get("/api/v1/bookings");
+      if (response.statusCode == 200 && response.data is List) {
+        return response.data as List<dynamic>;
+      }
+      return [];
+    } catch (e) {
+      print("[ApiClient] Error obteniendo solicitudes de contratación: $e");
+      return [];
+    }
+  }
+
+  Future<bool> updateBookingStatus(String id, String status) async {
+    try {
+      final response = await _dio.patch(
+        "/api/v1/bookings/$id",
+        data: {"status": status},
+      );
+      return response.statusCode == 200;
+    } catch (e) {
+      print("[ApiClient] Error actualizando solicitud $id: $e");
+      return false;
+    }
+  }
+
+  Future<bool> deleteBooking(String id) async {
+    try {
+      final response = await _dio.delete("/api/v1/bookings/$id");
+      return response.statusCode == 200 || response.statusCode == 204;
+    } catch (e) {
+      print("[ApiClient] Error eliminando solicitud $id: $e");
+      return false;
+    }
+  }
+
+  // --- Módulo 9: Peticiones de Canciones del Público ---
+  Future<List<dynamic>> getSongRequests({String? eventId}) async {
+    try {
+      final response = await _dio.get(
+        "/api/v1/song-requests",
+        queryParameters: eventId != null ? {"event_id": eventId} : null,
+      );
+      if (response.statusCode == 200 && response.data is List) {
+        return response.data as List<dynamic>;
+      }
+      return [];
+    } catch (e) {
+      print("[ApiClient] Error obteniendo peticiones del público: $e");
+      return [];
+    }
+  }
+
+  Future<bool> updateSongRequest(String id, String status) async {
+    try {
+      final response = await _dio.patch(
+        "/api/v1/song-requests/$id",
+        data: {"status": status},
+      );
+      return response.statusCode == 200;
+    } catch (e) {
+      print("[ApiClient] Error actualizando petición $id: $e");
+      return false;
+    }
+  }
+
+  Future<bool> deleteSongRequest(String id) async {
+    try {
+      final response = await _dio.delete("/api/v1/song-requests/$id");
+      return response.statusCode == 200 || response.statusCode == 204;
+    } catch (e) {
+      print("[ApiClient] Error eliminando petición $id: $e");
+      return false;
+    }
+  }
+
+  // --- Módulo 10: Disponibilidad de la Banda ---
+  Future<Map<String, dynamic>?> getAvailability() async {
+    try {
+      final response = await _dio.get("/api/v1/availability");
+      if (response.statusCode == 200 && response.data is Map) {
+        return Map<String, dynamic>.from(response.data);
+      }
+      return null;
+    } catch (e) {
+      print("[ApiClient] Error obteniendo disponibilidad: $e");
+      return null;
+    }
+  }
+
+  Future<bool> addAvailabilityBlock({
+    required String dateFrom,
+    String? dateTo,
+    String status = 'ocupado',
+    String? note,
+  }) async {
+    try {
+      final Map<String, dynamic> payload = {
+        "date_from": dateFrom,
+        "status": status,
+      };
+      if (dateTo != null && dateTo.trim().isNotEmpty) {
+        payload["date_to"] = dateTo.trim();
+      }
+      if (note != null && note.trim().isNotEmpty) {
+        payload["note"] = note.trim();
+      }
+      final response = await _dio.post(
+        "/api/v1/availability",
+        data: payload,
+      );
+      return response.statusCode == 200 || response.statusCode == 201;
+    } catch (e) {
+      print("[ApiClient] Error añadiendo bloque de disponibilidad: $e");
+      return false;
+    }
+  }
+
+  Future<bool> deleteAvailabilityBlock(String id) async {
+    try {
+      final response = await _dio.delete("/api/v1/availability/$id");
+      return response.statusCode == 200 || response.statusCode == 204;
+    } catch (e) {
+      print("[ApiClient] Error eliminando bloque de disponibilidad $id: $e");
       return false;
     }
   }

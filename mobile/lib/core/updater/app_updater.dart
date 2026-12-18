@@ -9,7 +9,7 @@ class AppUpdater {
   /// Versión de la app. El CI la inyecta en compilación con:
   /// flutter build apk --dart-define=APP_VERSION=vX.Y.Z
   /// El valor por defecto se mantiene al día con pubspec.yaml como red de seguridad.
-  static const String currentVersion = String.fromEnvironment("APP_VERSION", defaultValue: "v1.3.0");
+  static const String currentVersion = String.fromEnvironment("APP_VERSION", defaultValue: "v1.5.0");
   static const String repoUrl = "https://api.github.com/repos/servixam-max/OllaGitanaMusic/releases/latest";
 
   /// Comprueba semánticamente si una versión es superior a otra (ej. v1.0.12 > v1.0.9)

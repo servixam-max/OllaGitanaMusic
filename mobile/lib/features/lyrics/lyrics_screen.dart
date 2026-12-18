@@ -25,6 +25,8 @@ class _LyricsScreenState extends State<LyricsScreen> {
   bool _showCached = false;
   String? _searchError;
   Timer? _debounceTimer;
+  int _searchSeq = 0;
+  String _lastSearchText = "";
 
   // Controles de escenario
   double _fontSize = 20.0;
@@ -66,13 +68,23 @@ class _LyricsScreenState extends State<LyricsScreen> {
 
   // Búsqueda en vivo con debounce: al escribir 3+ letras busca sola
   void _onSearchChanged() {
-    final query = _searchController.text.trim();
+    final rawText = _searchController.text;
+    if (rawText == _lastSearchText) return;
+    _lastSearchText = rawText;
+
+    if (_currentLyrics != null) {
+      _goBack();
+    }
+
+    final query = rawText.trim();
     _debounceTimer?.cancel();
     if (query.length < 3) {
-      if (_searchResults.isNotEmpty || _searchError != null) {
+      _searchSeq++;
+      if (_searchResults.isNotEmpty || _searchError != null || _isLoading) {
         setState(() {
           _searchResults = [];
           _searchError = null;
+          _isLoading = false;
         });
       }
       return;
@@ -90,18 +102,23 @@ class _LyricsScreenState extends State<LyricsScreen> {
     final query = _searchController.text.trim();
     if (query.isEmpty) return;
 
+    final seq = ++_searchSeq;
     if (!silent) {
+      _stopAutoScroll();
+      _stopKaraoke();
       setState(() {
         _isLoading = true;
         _showCached = false;
         _searchError = null;
+        _currentLyrics = null;
+        _activeLineIndex = -1;
       });
     } else {
       setState(() => _showCached = false);
     }
 
     final results = await _api.searchLyrics(query);
-    if (!mounted) return;
+    if (!mounted || seq != _searchSeq) return;
     setState(() {
       _searchResults = results;
       _isLoading = false;
@@ -114,9 +131,14 @@ class _LyricsScreenState extends State<LyricsScreen> {
   /// Selecciona una canción y refuerza la letra con /lyrics/get para garantizar
   /// la versión sincronizada (karaoke) cuando exista.
   Future<void> _selectSong(Map<String, dynamic> song) async {
+    final selectSeq = ++_searchSeq;
+    _debounceTimer?.cancel();
     _stopAutoScroll();
     _stopKaraoke();
-    _debounceTimer?.cancel();
+    FocusScope.of(context).unfocus();
+    if (_scrollController.hasClients) {
+      _scrollController.jumpTo(0);
+    }
 
     final hasSynced = (song["lines"] as List<dynamic>?)?.isNotEmpty == true;
     final trackName = song["track_name"] as String? ?? "";
@@ -127,6 +149,7 @@ class _LyricsScreenState extends State<LyricsScreen> {
       _searchResults = [];
       _showCached = false;
       _searchError = null;
+      _isLoading = false;
       _activeLineIndex = -1;
       _karaokeOffsetMs = 0;
       _lineKeys.clear();
@@ -139,6 +162,7 @@ class _LyricsScreenState extends State<LyricsScreen> {
     if (!hasSynced && trackName.isNotEmpty && artistName.isNotEmpty) {
       // Refuerzo: pedir la versión exacta sincronizada
       final better = await _api.getLyrics(trackName, artistName);
+      if (!mounted || selectSeq != _searchSeq) return;
       if (better != null) {
         final betterLines =
             (better["lines"] as List<dynamic>?)?.isNotEmpty == true;
@@ -152,11 +176,15 @@ class _LyricsScreenState extends State<LyricsScreen> {
       }
     }
 
-    if (!mounted) return;
+    if (!mounted || selectSeq != _searchSeq) return;
     setState(() {
       _currentLyrics = _sanitizeLyrics(finalSong);
       _isLoadingLyrics = false;
+      _activeLineIndex = -1;
     });
+    if (_scrollController.hasClients) {
+      _scrollController.jumpTo(0);
+    }
 
     _api.cacheLyrics(_sanitizeLyrics(finalSong));
     _loadCached();
@@ -178,10 +206,12 @@ class _LyricsScreenState extends State<LyricsScreen> {
 
   /// Vuelve atrás a la lista de búsqueda/guardadas
   void _goBack() {
+    _searchSeq++;
     _stopAutoScroll();
     _stopKaraoke();
     setState(() {
       _currentLyrics = null;
+      _isLoadingLyrics = false;
       _activeLineIndex = -1;
       _karaokeOffsetMs = 0;
       _lineKeys.clear();
@@ -592,99 +622,99 @@ class _LyricsScreenState extends State<LyricsScreen> {
                 ),
               ),
 
-            // Resultados de búsqueda, caché o vista de la letra
+            // Resultados de búsqueda, caché o vista de la letra (la letra tiene prioridad)
             Expanded(
-              child: _searchResults.isNotEmpty
-                  ? ListView.builder(
-                      itemCount: _searchResults.length,
-                      itemBuilder: (context, index) {
-                        final item = _searchResults[index];
-                        final hasSynced =
-                            (item["lines"] as List<dynamic>?)?.isNotEmpty ==
-                                    true ||
-                                item["has_synced"] == true;
-                        return ListTile(
-                          leading: Icon(
-                            hasSynced ? Icons.mic : Icons.music_note,
-                            color: hasSynced
-                                ? StageTheme.electricGreen
-                                : StageTheme.flameOrange,
-                          ),
-                          title: Text(item["track_name"] ?? "Sin título",
-                              style: const TextStyle(
-                                  fontWeight: FontWeight.bold, fontSize: 16)),
-                          subtitle: Row(
+              child: _currentLyrics != null
+                  ? _isLoadingLyrics
+                      ? const Center(
+                          child: Column(
+                            mainAxisAlignment: MainAxisAlignment.center,
                             children: [
-                              Expanded(
-                                child: Text(
-                                    item["artist_name"] ??
-                                        "Artista desconocido",
-                                    style: const TextStyle(
-                                        color: StageTheme.textSecondary),
-                                    overflow: TextOverflow.ellipsis),
-                              ),
-                              if (hasSynced)
-                                const Text("Karaoke",
-                                    style: TextStyle(
-                                        color: StageTheme.electricGreen,
-                                        fontSize: 11,
-                                        fontWeight: FontWeight.bold)),
+                              CircularProgressIndicator(
+                                  color: StageTheme.flameOrange),
+                              SizedBox(height: 12),
+                              Text("Buscando la letra sincronizada...",
+                                  style: TextStyle(
+                                      color: StageTheme.textSecondary,
+                                      fontSize: 13)),
                             ],
                           ),
-                          trailing: const Icon(Icons.arrow_forward_ios,
-                              size: 16, color: StageTheme.textMuted),
-                          onTap: () => _selectSong(item),
-                        );
-                      },
-                    )
-                  : _showCached
+                        )
+                      : _buildLyricsView()
+                  : _searchResults.isNotEmpty
                       ? ListView.builder(
-                          itemCount: _cachedSongs.length,
+                          itemCount: _searchResults.length,
                           itemBuilder: (context, index) {
-                            final item = _cachedSongs[index];
+                            final item = _searchResults[index];
                             final hasSynced =
                                 (item["lines"] as List<dynamic>?)?.isNotEmpty ==
-                                    true;
+                                        true ||
+                                    item["has_synced"] == true;
                             return ListTile(
                               leading: Icon(
-                                hasSynced ? Icons.mic : Icons.download_done,
+                                hasSynced ? Icons.mic : Icons.music_note,
                                 color: hasSynced
                                     ? StageTheme.electricGreen
-                                    : StageTheme.textSecondary,
+                                    : StageTheme.flameOrange,
                               ),
                               title: Text(item["track_name"] ?? "Sin título",
                                   style: const TextStyle(
-                                      fontWeight: FontWeight.bold)),
-                              subtitle: Text(item["artist_name"] ?? "",
-                                  style: const TextStyle(
-                                      color: StageTheme.textSecondary)),
-                              trailing: IconButton(
-                                icon: const Icon(Icons.delete_outline,
-                                    size: 20, color: StageTheme.alertRed),
-                                tooltip: "Quitar de guardadas",
-                                onPressed: () => _confirmDeleteCached(item),
+                                      fontWeight: FontWeight.bold, fontSize: 16)),
+                              subtitle: Row(
+                                children: [
+                                  Expanded(
+                                    child: Text(
+                                        item["artist_name"] ??
+                                            "Artista desconocido",
+                                        style: const TextStyle(
+                                            color: StageTheme.textSecondary),
+                                        overflow: TextOverflow.ellipsis),
+                                  ),
+                                  if (hasSynced)
+                                    const Text("Karaoke",
+                                        style: TextStyle(
+                                            color: StageTheme.electricGreen,
+                                            fontSize: 11,
+                                            fontWeight: FontWeight.bold)),
+                                ],
                               ),
+                              trailing: const Icon(Icons.arrow_forward_ios,
+                                  size: 16, color: StageTheme.textMuted),
                               onTap: () => _selectSong(item),
                             );
                           },
                         )
-                      : _currentLyrics != null
-                          ? _isLoadingLyrics
-                              ? const Center(
-                                  child: Column(
-                                    mainAxisAlignment: MainAxisAlignment.center,
-                                    children: [
-                                      CircularProgressIndicator(
-                                          color: StageTheme.flameOrange),
-                                      SizedBox(height: 12),
-                                      Text("Buscando la letra sincronizada...",
-                                          style: TextStyle(
-                                              color: StageTheme.textSecondary,
-                                              fontSize: 13)),
-                                    ],
+                      : _showCached
+                          ? ListView.builder(
+                              itemCount: _cachedSongs.length,
+                              itemBuilder: (context, index) {
+                                final item = _cachedSongs[index];
+                                final hasSynced =
+                                    (item["lines"] as List<dynamic>?)?.isNotEmpty ==
+                                        true;
+                                return ListTile(
+                                  leading: Icon(
+                                    hasSynced ? Icons.mic : Icons.download_done,
+                                    color: hasSynced
+                                        ? StageTheme.electricGreen
+                                        : StageTheme.textSecondary,
                                   ),
-                                )
-                              : _buildLyricsView()
+                                  title: Text(item["track_name"] ?? "Sin título",
+                                      style: const TextStyle(
+                                          fontWeight: FontWeight.bold)),
+                                  subtitle: Text(item["artist_name"] ?? "",
+                                      style: const TextStyle(
+                                          color: StageTheme.textSecondary)),
+                                  trailing: IconButton(
+                                    icon: const Icon(Icons.delete_outline,
+                                        size: 20, color: StageTheme.alertRed),
+                                    tooltip: "Quitar de guardadas",
+                                    onPressed: () => _confirmDeleteCached(item),
+                                  ),
+                                  onTap: () => _selectSong(item),
+                                );
+                              },
+                            )
                           : _searchError != null
                               ? Center(
                                   child: Padding(

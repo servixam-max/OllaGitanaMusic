@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:dio/dio.dart';
 import '../../core/audio/stem_cache.dart';
 import '../../core/network/api_client.dart';
+import '../../core/notifications/web_notifications.dart';
 import '../../core/theme/stage_theme.dart';
 import '../../core/updater/app_updater.dart';
 import '../../core/widgets/member_selector_dialog.dart';
@@ -24,6 +25,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   String? _testResult;
   bool _isSuccess = false;
   int _cacheSizeBytes = 0;
+  bool _notifyBand = false;
 
   @override
   void initState() {
@@ -31,8 +33,26 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _urlController.text = _api.baseUrl;
     _nameController.text = _api.userName;
     _tokenController.text = _api.apiToken;
+    _notifyBand = _api.notifyBand;
     _api.userNameNotifier.addListener(_onUserNameChanged);
     _loadCacheSize();
+  }
+
+  Future<void> _toggleNotifyBand(bool enabled) async {
+    bool permissionGranted = true;
+    if (enabled && kIsWeb) {
+      permissionGranted = await requestBandNotificationPermission();
+    }
+    await _api.setNotifyBand(enabled);
+    if (!mounted) return;
+    setState(() => _notifyBand = enabled);
+    if (enabled && kIsWeb && !permissionGranted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text("Preferencia guardada. Permite notificaciones en el navegador para ver avisos."),
+        ),
+      );
+    }
   }
 
   Future<void> _loadCacheSize() async {
@@ -266,6 +286,24 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     ),
                   ],
                 ),
+              ),
+            ),
+            const SizedBox(height: 16),
+            // Tarjeta de avisos de la banda
+            Card(
+              child: SwitchListTile(
+                secondary: const Icon(Icons.notifications_active_outlined, color: StageTheme.amberGold),
+                title: const Text(
+                  "Avisos de cambios de la banda",
+                  style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
+                ),
+                subtitle: const Text(
+                  "Notifica cuando se propongan temas nuevos o haya cambios en el repertorio.",
+                  style: TextStyle(color: StageTheme.textSecondary, fontSize: 12),
+                ),
+                activeThumbColor: StageTheme.flameOrange,
+                value: _notifyBand,
+                onChanged: _toggleNotifyBand,
               ),
             ),
             const SizedBox(height: 16),

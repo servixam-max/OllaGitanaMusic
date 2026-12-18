@@ -258,7 +258,9 @@ String spellChordForKey(String chord, String key) {
 }
 
 class ChordsScreen extends StatefulWidget {
-  const ChordsScreen({super.key});
+  final Map<String, dynamic>? initialAnalysis;
+
+  const ChordsScreen({super.key, this.initialAnalysis});
 
   @override
   State<ChordsScreen> createState() => _ChordsScreenState();
@@ -296,7 +298,11 @@ class _ChordsScreenState extends State<ChordsScreen> with SingleTickerProviderSt
   @override
   void initState() {
     super.initState();
-    _tabController = TabController(length: 2, vsync: this);
+    _tabController = TabController(
+      length: 2,
+      vsync: this,
+      initialIndex: widget.initialAnalysis != null ? 1 : 0,
+    );
 
     _audioPlayer.positionStream.listen((pos) {
       if (mounted) setState(() => _audioPosition = pos);
@@ -311,6 +317,11 @@ class _ChordsScreenState extends State<ChordsScreen> with SingleTickerProviderSt
     });
 
     _loadChordHistory();
+    if (widget.initialAnalysis != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _loadAnalysisIntoPlayer(widget.initialAnalysis!);
+      });
+    }
   }
 
   @override
