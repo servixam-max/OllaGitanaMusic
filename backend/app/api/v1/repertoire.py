@@ -1,7 +1,7 @@
 import aiofiles
 import httpx
 from typing import List, Optional
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 from fastapi import APIRouter, Depends, HTTPException, Query, BackgroundTasks
 from fastapi.responses import FileResponse, RedirectResponse
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -36,7 +36,14 @@ class NotesUpdateSchema(BaseModel):
 
 class VoteCreateSchema(BaseModel):
     user_name: str = Field(..., examples=["Carlos (Guitarra)"])
-    liked: bool = Field(..., description="True = me gusta (Sí), False = no me gusta (No)")
+    rating: Optional[int] = Field(None, ge=1, le=5, description="Valoración de 1 a 5 estrellas")
+    liked: Optional[bool] = Field(None, description="True = me gusta (Sí), False = no me gusta (No)")
+
+    @model_validator(mode="after")
+    def _require_rating_or_liked(self):
+        if self.rating is None and self.liked is None:
+            raise ValueError("Debe indicar rating (1-5) o liked")
+        return self
 
 def format_song(song: SongProposal) -> dict:
     preview = f"/api/v1/repertoire/songs/{song.id}/preview" if (song.preview_url or song.spotify_id) else None
@@ -54,10 +61,9 @@ def format_song(song: SongProposal) -> dict:
         "yes_votes": song.yes_votes,
         "no_votes": song.no_votes,
         "total_votes": song.total_votes,
-        # Retrocompatibilidad
-        "average_rating": 0.0,
+        "average_rating": round(song.average_rating, 2),
         "votes": [
-            {"id": v.id, "user_name": v.user_name, "liked": v.liked}
+            {"id": v.id, "user_name": v.user_name, "rating": v.rating, "liked": v.liked}
             for v in song.votes
         ],
         "created_at": song.created_at.isoformat()
@@ -261,12 +267,22 @@ async def vote_song(
     _: None = Depends(require_api_token),
 ):
     """
-    Registra o actualiza el voto (Sí/No) de un integrante para una canción.
+    Registra o actualiza el voto de un integrante para una canción.
+    Acepta {user_name, rating?: 1..5, liked?: bool}:
+      - si viene rating: guarda rating y liked = (rating >= 4)
+      - si solo viene liked: guarda rating = 5 si liked, si no 1
     Cada músico puede votar una sola vez; votar de nuevo actualiza su voto previo.
     """
     song = await db.get(SongProposal, song_id, options=[selectinload(SongProposal.votes)])
     if not song:
         raise HTTPException(status_code=404, detail="Canción no encontrada")
+
+    if payload.rating is not None:
+        rating = payload.rating
+        liked = payload.rating >= 4
+    else:
+        liked = bool(payload.liked)
+        rating = 5 if liked else 1
 
     # Verificar si el usuario ya votó para actualizar su voto
     vote = None
@@ -276,16 +292,14 @@ async def vote_song(
             break
 
     if vote:
-        vote.liked = payload.liked
-        # Compatibilidad con bases de datos antiguas donde 'rating' era NOT NULL
-        vote.rating = 5 if payload.liked else 1
+        vote.liked = liked
+        vote.rating = rating
     else:
         vote = SongVote(
             song_id=song_id,
             user_name=payload.user_name,
-            liked=payload.liked,
-            # Compatibilidad con bases de datos antiguas donde 'rating' era NOT NULL
-            rating=5 if payload.liked else 1,
+            liked=liked,
+            rating=rating,
         )
         db.add(vote)
 

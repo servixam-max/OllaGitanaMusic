@@ -35,10 +35,13 @@ class SongProposal(Base):
     def total_votes(self) -> int:
         return len(self.votes) if self.votes else 0
 
-    # Mantenemos average_rating por retrocompatibilidad (no se usa en el nuevo sistema)
     @property
     def average_rating(self) -> float:
-        return 0.0
+        """Media de las valoraciones 1-5 (0.0 si no hay votos con rating)."""
+        ratings = [v.rating for v in (self.votes or []) if v.rating is not None]
+        if not ratings:
+            return 0.0
+        return round(sum(ratings) / len(ratings), 2)
 
 class SongVote(Base):
     __tablename__ = "song_votes"

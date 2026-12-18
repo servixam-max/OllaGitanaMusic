@@ -4,6 +4,7 @@ import json
 import aiofiles
 import uuid
 from fastapi import APIRouter, Query, UploadFile, File, Form, HTTPException, Depends
+from starlette.concurrency import run_in_threadpool
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, desc
 
@@ -129,7 +130,7 @@ async def extract_chords(
     else:
         raise HTTPException(status_code=400, detail="Debe proporcionar un archivo de audio o un task_id existente")
 
-    analysis = ChordService.extract_chords_from_audio(audio_path)
+    analysis = await run_in_threadpool(ChordService.extract_chords_from_audio, audio_path)
 
     if analysis.get("error"):
         # No persistir análisis fallidos ni inventar resultados
@@ -186,7 +187,10 @@ async def reanalyze_song(
 
     # Re-analizar SIEMPRE sobre el audio original (la transposición no cambia las posiciones)
     original_path = settings.upload_dir / song.audio_url.split("/")[-1]
-    analysis = ChordService.extract_chords_from_audio(original_path if original_path.exists() else source_path)
+    analysis = await run_in_threadpool(
+        ChordService.extract_chords_from_audio,
+        original_path if original_path.exists() else source_path,
+    )
     if analysis.get("error"):
         raise HTTPException(status_code=500, detail=f"No se pudo re-analizar: {analysis['error']}")
 

@@ -1,5 +1,5 @@
 from typing import AsyncGenerator
-from sqlalchemy import text
+from sqlalchemy import event, text
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine, async_sessionmaker
 from sqlalchemy.orm import declarative_base
 from app.core.config import settings
@@ -10,6 +10,17 @@ engine = create_async_engine(
     future=True,
     connect_args={"check_same_thread": False} if "sqlite" in settings.DATABASE_URL else {}
 )
+
+if "sqlite" in settings.DATABASE_URL:
+    @event.listens_for(engine.sync_engine, "connect")
+    def _set_sqlite_pragmas(dbapi_connection, connection_record):
+        """WAL para concurrencia de lectura + espera de 5s en bloqueos de escritura."""
+        cursor = dbapi_connection.cursor()
+        try:
+            cursor.execute("PRAGMA journal_mode=WAL")
+            cursor.execute("PRAGMA busy_timeout=5000")
+        finally:
+            cursor.close()
 
 AsyncSessionLocal = async_sessionmaker(
     bind=engine,
@@ -33,6 +44,13 @@ LIGHTWEIGHT_MIGRATIONS = {
     "analyzed_songs": {
         "transpose_semitones": "INTEGER DEFAULT 0",  # v1.4.0: opción de bajar tono
         "transposed_audio_url": "VARCHAR(1024)",     # v1.4.0: audio transpuesto
+    },
+    "band_events": {
+        "ticket_url": "VARCHAR(1024)",   # v1.5.0: entradas
+        "merch_url": "VARCHAR(1024)",    # v1.5.0: merchandising
+        "tip_url": "VARCHAR(1024)",      # v1.5.0: propinas / bizum
+        "fee": "VARCHAR(100)",           # v1.5.0: caché / precio
+        "contact": "VARCHAR(255)",       # v1.5.0: contacto del bolo
     },
 }
 
@@ -86,6 +104,9 @@ async def get_db() -> AsyncGenerator[AsyncSession, None]:
     async with AsyncSessionLocal() as session:
         try:
             yield session
+        except Exception:
+            await session.rollback()
+            raise
         finally:
             await session.close()
 

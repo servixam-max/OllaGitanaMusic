@@ -8,19 +8,27 @@ from pathlib import Path
 import shutil
 import tarfile
 import httpx
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import RedirectResponse, Response
+from fastapi.responses import JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 
+from app.core import ratelimit
 from app.core.config import settings
 from app.core.database import init_db
+from app.core.security import require_api_token
 from app.api.v1.lyrics import router as lyrics_router
 from app.api.v1.stems import router as stems_router
 from app.api.v1.chords import router as chords_router
 from app.api.v1.repertoire import router as repertoire_router
 from app.api.v1.events import router as events_router
 from app.api.v1.members import router as members_router
+from app.api.v1.availability import router as availability_router
+from app.api.v1.bookings import router as bookings_router
+from app.api.v1.song_requests import router as song_requests_router
+from app.api.v1.public import router as public_api_router
+from app.api.v1.public_pages import router as public_pages_router
+from app.api.v1.stats import router as stats_router
 from app.api.v1.ws import router as ws_router
 from app.services.stem_queue import stem_queue
 
@@ -127,7 +135,7 @@ async def sync_web_app(force: bool = False):
             temp_dir.mkdir(parents=True, exist_ok=True)
             
             with tarfile.open(fileobj=io.BytesIO(dl_resp.content), mode="r:gz") as tar:
-                tar.extractall(path=temp_dir)
+                tar.extractall(path=temp_dir, filter="data")
             
             # Copiar contenido de temp_dir a WEB_DIR
             for item in temp_dir.iterdir():
@@ -185,6 +193,22 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+@app.middleware("http")
+async def rate_limit_middleware(request: Request, call_next):
+    """Límite de peticiones por IP en memoria (ventana deslizante)."""
+    if request.method != "OPTIONS":
+        try:
+            allowed = ratelimit.check_request(request)
+        except Exception:
+            allowed = True
+        if not allowed:
+            return JSONResponse(
+                status_code=429,
+                content={"detail": ratelimit.RATE_LIMIT_DETAIL},
+            )
+    return await call_next(request)
 
 # Montar directorios estáticos con soporte nativo de Range Requests (HTTP 206) para streaming de audio
 app.mount("/static/stems", StaticFiles(directory=str(settings.stems_dir)), name="stems")
@@ -267,11 +291,17 @@ app.include_router(chords_router, prefix="/api/v1")
 app.include_router(repertoire_router, prefix="/api/v1")
 app.include_router(events_router, prefix="/api/v1")
 app.include_router(members_router, prefix="/api/v1")
+app.include_router(availability_router, prefix="/api/v1")
+app.include_router(bookings_router, prefix="/api/v1")
+app.include_router(song_requests_router, prefix="/api/v1")
+app.include_router(public_api_router, prefix="/api/v1")
+app.include_router(stats_router, prefix="/api/v1")
+app.include_router(public_pages_router)
 app.include_router(ws_router)
 
 @app.post("/api/v1/admin/sync-web")
 @app.get("/api/v1/admin/sync-web")
-async def trigger_sync_web():
+async def trigger_sync_web(_: None = Depends(require_api_token)):
     result = await sync_web_app(force=True)
     return result
 
@@ -289,6 +319,9 @@ async def root():
             "chords": "/api/v1/chords",
             "repertoire": "/api/v1/repertoire",
             "events": "/api/v1/events",
+            "availability": "/api/v1/availability",
+            "stats": "/api/v1/stats",
+            "public": ["/public/epk", "/public/contratar", "/public/merch", "/public/gig/{event_id}"],
             "websockets": ["/ws/tasks/{task_id}", "/ws/repertoire"]
         }
     }
